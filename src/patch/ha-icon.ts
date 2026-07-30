@@ -49,16 +49,38 @@ right. A heap snapshot confirmed that -- with a strong Set the retaining path of
 const knownIcons: Set<WeakRef<any>> = new Set();
 let retryScheduled = false;
 
+/*
+Membership is marked on the element itself, and the element holds its own
+WeakRef, so adding and removing are O(1).
+
+Scanning the Set instead (deref() on every entry) is quadratic: on a dashboard
+that creates and drops icons continuously, every single icon update walked the
+whole collection. A heap snapshot of such a page found 130806 WeakRefs still in
+here, each one costing a deref() per icon update.
+*/
+const TRACK_MARK = "__cardModTracked";
+// Dead refs are only dropped while re-checking, which is driven by an event
+// that can go quiet for a long time. Sweep on growth as well, so a page that
+// churns icons cannot accumulate them without bound.
+const SWEEP_THRESHOLD = 2000;
+
+const sweepDeadIcons = () => {
+  for (const ref of [...knownIcons]) if (ref.deref() === undefined) knownIcons.delete(ref);
+};
+
 const trackIcon = (el) => {
-  for (const ref of knownIcons) if (ref.deref() === el) return;
-  knownIcons.add(new WeakRef(el));
+  if (el[TRACK_MARK]) return;
+  const ref = new WeakRef(el);
+  el[TRACK_MARK] = ref;
+  knownIcons.add(ref);
+  if (knownIcons.size > SWEEP_THRESHOLD) sweepDeadIcons();
 };
 
 const untrackIcon = (el) => {
-  for (const ref of [...knownIcons]) {
-    const target = ref.deref();
-    if (target === undefined || target === el) knownIcons.delete(ref);
-  }
+  const ref = el[TRACK_MARK];
+  if (!ref) return;
+  knownIcons.delete(ref);
+  el[TRACK_MARK] = undefined;
 };
 
 const scheduleRetry = () => {
