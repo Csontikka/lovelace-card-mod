@@ -23,39 +23,41 @@ const updateIcon = (el) => {
 };
 
 /*
-Icons whose last bindCardMod() pass found no styled card-mod ancestor.
+Every patched icon currently on the page.
 
-Previously every icon polled for late-arriving card-mod elements with a chain of
+Previously each icon polled for late-arriving card-mod elements with a chain of
 five setTimeouts (250/500/750/1000/1250 ms). That chain ran unconditionally --
 even when ancestors had already been found -- and still gave up after 1250 ms.
 On a busy dashboard it dominated the page's timer budget.
 
 Instead we wait to be told: card-mod fires "card-mod-styles-available" on the
-document whenever a card-mod element renders its styles, and we re-check pending
-icons once per animation frame. Cheaper, and strictly more complete because
-there is no deadline.
-*/
-/*
-WeakRefs, not the elements themselves.
+document when a card-mod element first renders non-empty styles, and we re-check
+the icons once per animation frame. No polling, and no deadline either.
 
-A module-level Set lives as long as the page, so holding icons strongly here
-would make this collection a leak in its own right -- it would keep every icon
-that never found a card-mod ancestor (and, through its shadow root, the
-surrounding row) alive forever. Verified in a heap snapshot: with a strong Set
-the retaining path for 1296 detached <ha-icon> elements led straight back to it.
+NOTE: this must re-check EVERY icon, not just the ones that found no ancestor.
+An icon can already be bound to a card-mod further up the tree while a nearer
+one -- the row's own card_mod -- is still being created; entities rows and badges
+build exactly that way. Only re-checking unbound icons made those cases silently
+lose their styling, which the upstream test view (test/views/11_icons.yaml)
+catches on badges, entities and picture-elements while glance still worked.
+
+WeakRefs, not the elements themselves: a module-level Set lives as long as the
+page, so holding icons strongly would make this collection a leak in its own
+right. A heap snapshot confirmed that -- with a strong Set the retaining path of
+1296 detached <ha-icon> elements led straight back here.
 */
-const pendingIcons: Set<WeakRef<any>> = new Set();
+const knownIcons: Set<WeakRef<any>> = new Set();
 let retryScheduled = false;
 
-const addPending = (el) => {
-  for (const ref of pendingIcons) if (ref.deref() === el) return;
-  pendingIcons.add(new WeakRef(el));
+const trackIcon = (el) => {
+  for (const ref of knownIcons) if (ref.deref() === el) return;
+  knownIcons.add(new WeakRef(el));
 };
 
-const dropPending = (el) => {
-  for (const ref of [...pendingIcons]) {
+const untrackIcon = (el) => {
+  for (const ref of [...knownIcons]) {
     const target = ref.deref();
-    if (target === undefined || target === el) pendingIcons.delete(ref);
+    if (target === undefined || target === el) knownIcons.delete(ref);
   }
 };
 
@@ -64,11 +66,11 @@ const scheduleRetry = () => {
   retryScheduled = true;
   window.requestAnimationFrame(() => {
     retryScheduled = false;
-    if (!pendingIcons.size) return;
-    for (const ref of [...pendingIcons]) {
+    if (!knownIcons.size) return;
+    for (const ref of [...knownIcons]) {
       const el = ref.deref();
       if (el === undefined || !el.isConnected) {
-        pendingIcons.delete(ref);
+        knownIcons.delete(ref);
         continue;
       }
       bindCardMod(el);
@@ -103,13 +105,12 @@ const bindCardMod = async (el) => {
     el._boundCardMod.add(cm);
   }
 
-  // Nothing to bind to yet -- wait for a card-mod to announce itself.
-  if (el._boundCardMod.size === 0) addPending(el);
-  else dropPending(el);
+  // Stay tracked either way: a nearer card-mod may still show up later.
+  trackIcon(el);
 };
 
 const releaseIcon = (el) => {
-  dropPending(el);
+  untrackIcon(el);
   el._cardModAbort?.abort();
   el._cardModAbort = undefined;
   el._boundCardMod?.clear();
