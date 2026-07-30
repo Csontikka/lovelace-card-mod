@@ -1,6 +1,6 @@
 import { LitElement } from "lit";
 import { CardMod } from "../card-mod";
-import { whenDefinedOrTimeout } from "./selecttree";
+import { whenDefinedOrTimeout } from "./when_defined";
 
 export class ModdedElement extends LitElement {
   _cardMod: CardMod[] = [];

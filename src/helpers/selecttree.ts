@@ -1,37 +1,7 @@
 import { Unpromise } from "@watchable/unpromise";
+import { whenDefinedOrTimeout } from "./when_defined";
 
 const TIMEOUT_ERROR = "SELECTTREE-TIMEOUT";
-
-/*
-customElements.whenDefined() for a name that never gets registered stays pending
-for the lifetime of the page. Awaiting it directly means the async scope -- which
-holds `el` -- is captured by that promise's reaction list and can never be
-collected. That happens with a mistyped card type, or a card that was removed
-while dashboards still reference it.
-
-Waiting with a deadline keeps the behaviour for elements that simply load late,
-while making sure we let go of the element if the definition never arrives. The
-waiter closure below captures only its own resolve function and timer.
-*/
-const DEFINITION_TIMEOUT = 5000;
-
-export async function whenDefinedOrTimeout(
-  name: string,
-  timeout = DEFINITION_TIMEOUT
-): Promise<void> {
-  if (customElements.get(name)) return;
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      resolve();
-    };
-    const timer = window.setTimeout(finish, timeout);
-    customElements.whenDefined(name).then(finish);
-  });
-}
 
 export async function await_element(el, hard = false) {
   if (el.localName?.includes("-"))
