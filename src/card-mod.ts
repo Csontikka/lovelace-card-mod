@@ -346,9 +346,17 @@ export class CardMod extends LitElement {
     // styles). Later re-renders bring no new pairing opportunity, and templates
     // can re-render several times per second, so announcing those too would put
     // the pending icons back into a busy loop.
+    //
+    // It must go out AFTER Lit has rendered: this method only assigns the
+    // _rendered_styles property, and render() writes the <style> element on the
+    // next update. Announcing immediately made icons read the CSS variables
+    // before the stylesheet existed, so nothing was applied -- the retry chain
+    // this replaces hid that by running 250-1250 ms later.
     if (result && !this._announcedStyles) {
       this._announcedStyles = true;
-      document.dispatchEvent(new Event("card-mod-styles-available"));
+      this.updateComplete.then(() =>
+        document.dispatchEvent(new Event("card-mod-styles-available"))
+      );
     }
   }
 
