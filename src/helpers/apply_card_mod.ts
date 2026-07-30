@@ -1,5 +1,6 @@
 import { LitElement } from "lit";
 import { CardMod } from "../card-mod";
+import { whenDefinedOrTimeout } from "./selecttree";
 
 export class ModdedElement extends LitElement {
   _cardMod: CardMod[] = [];
@@ -129,9 +130,13 @@ export async function apply_card_mod(
 
   if (!element) return;
 
-  // Wait for target element to exist
+  // Wait for target element to exist.
+  // Bounded: a name that never gets registered (mistyped card type, a card that
+  // was uninstalled while dashboards still reference it) would otherwise leave
+  // this async scope -- and `element` with it -- captured by a promise that
+  // never settles.
   if (element.localName?.includes("-"))
-    await customElements.whenDefined(element.localName);
+    await whenDefinedOrTimeout(element.localName);
 
   element._cardMod = element._cardMod || [];
 
