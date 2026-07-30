@@ -21,6 +21,31 @@ declare global {
   }
 }
 
+/*
+"cm_update" is fired on document when themes are reloaded or the panel changes.
+
+Every CardMod instance used to subscribe to it from its own constructor and never
+unsubscribe. Since document outlives everything, that kept every card-mod element
+ever created permanently reachable -- and through the "card-mod-update" listeners
+those elements carry, every icon ever bound to them as well. A dashboard left
+open accumulated hundreds of dead card-mod elements, each still re-processing its
+styles on every single navigation.
+
+Now one shared listener drives the connected instances, and a generation counter
+lets an instance that was disconnected during an update catch up when it
+reconnects -- same behaviour as the old _processStylesOnConnect path, without the
+permanent reference.
+*/
+const connectedCardMods: Set<CardMod> = new Set();
+let cmUpdateGeneration = 0;
+let cmUpdateVariablesChanged = false;
+
+document.addEventListener("cm_update", (ev: CustomEvent) => {
+  cmUpdateGeneration++;
+  cmUpdateVariablesChanged = ev.detail?.variablesChanged || false;
+  for (const cm of connectedCardMods) cm._applyCmUpdate(cmUpdateVariablesChanged);
+});
+
 export class CardMod extends LitElement {
   @property({ attribute: "card-mod-type", reflect: true }) type: string;
   variables: any;
@@ -72,23 +97,33 @@ export class CardMod extends LitElement {
     return apply_card_mod_compatible;
   }
 
+  _seenCmUpdateGeneration: number = cmUpdateGeneration;
+  // Whether this element has already announced itself as styled (see _style_rendered).
+  _announcedStyles: boolean = false;
+
   constructor() {
     super();
+    this._seenCmUpdateGeneration = cmUpdateGeneration;
+  }
 
-    // cm_update is issued when themes are reloaded
-    document.addEventListener("cm_update", (ev: CustomEvent) => {
-      // Don't process disconnected elements
-      this.dynamicVariablesHaveChanged = ev.detail?.variablesChanged || false;
-      if (!this.isConnected) {
-        this._processStylesOnConnect = true;
-        return;
-      }
-      this._process_styles(this.card_mod_input);
-    });
+  // Called by the shared cm_update listener above, for connected instances only.
+  _applyCmUpdate(variablesChanged: boolean) {
+    this._seenCmUpdateGeneration = cmUpdateGeneration;
+    this.dynamicVariablesHaveChanged = variablesChanged;
+    this._process_styles(this.card_mod_input);
   }
 
   connectedCallback() {
     super.connectedCallback();
+    connectedCardMods.add(this);
+
+    // Did we miss a cm_update while disconnected? Then process styles now.
+    if (this._seenCmUpdateGeneration !== cmUpdateGeneration) {
+      this._seenCmUpdateGeneration = cmUpdateGeneration;
+      this.dynamicVariablesHaveChanged = cmUpdateVariablesChanged;
+      this._processStylesOnConnect = true;
+    }
+
     if (this._processStylesOnConnect) {
       this._processStylesOnConnect = false;
       this._debug("Processing styles on (Re)connect:", 
@@ -111,6 +146,7 @@ export class CardMod extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    connectedCardMods.delete(this);
     this._disconnect();
   }
 
@@ -291,7 +327,9 @@ export class CardMod extends LitElement {
     this._observer.disconnect();
     this._styles = "";
     this.cancelStyleChild();
-    await unbind_template(this._renderer);
+    // Not awaited: an await here leaves a pending continuation closure that
+    // captures `this`, keeping the (already disconnected) element reachable.
+    unbind_template(this._renderer);
     this.card_mod_parent?.refresh?.();
   }
 
@@ -299,6 +337,19 @@ export class CardMod extends LitElement {
     if (this._rendered_styles !== result) this._rendered_styles = result;
     // This event is listened for by icons
     this.dispatchEvent(new Event("card-mod-update"));
+
+    // Global signal so icons that have not found a card-mod ancestor yet can
+    // re-check without polling for one. See patch/ha-icon.ts.
+    //
+    // Fired only on the first non-empty style: that is the moment this element
+    // becomes discoverable to icons (findParentCardMod skips card-mods with no
+    // styles). Later re-renders bring no new pairing opportunity, and templates
+    // can re-render several times per second, so announcing those too would put
+    // the pending icons back into a busy loop.
+    if (result && !this._announcedStyles) {
+      this._announcedStyles = true;
+      document.dispatchEvent(new Event("card-mod-styles-available"));
+    }
   }
 
   createRenderRoot() {
